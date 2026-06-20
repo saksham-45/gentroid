@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from android_agent.models import Action, UIState, UITreeNode
+from android_agent.models import Action, ActionType, UIState, UITreeNode
 
 
 @dataclass
@@ -109,7 +109,7 @@ class RLTrainer:
         for _ in range(num_trajs):
             traj = Trajectory(
                 states=[UIState(app_package="com.test", root_node=self._make_node("n1"), timestamp_ms=0)],
-                actions=[Action(type="tap", node_id="n1", confidence=1.0)],
+                actions=[Action(type=ActionType.TAP, node_id="n1", confidence=1.0)],
                 goals=[{"node_id": "n1"}],
                 rewards=[1.0],
             )
