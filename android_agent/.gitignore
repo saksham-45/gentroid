@@ -1,0 +1,61 @@
+# Byte-compiled / optimized
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+.eggs/
+dist/
+build/
+*.egg-info/
+*.egg
+
+# Virtual environments
+.venv/
+env/
+venv/
+.env
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Model artifacts and data
+models/
+data/
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.onnx
+
+# Logs and local state
+*.log
+logs/
+.state/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Sensitive / secrets
+*.pem
+*.key
+*.p12
+.env.local
+
+# Android / simulator
+*.avd/
+*.qemu.pid
+redroid-*.img
+.android/
