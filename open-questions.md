@@ -1,62 +1,86 @@
 # Open Questions
 
 ## 1. Pretrained LLM Backbone
-- Should we use a pretrained LLM (e.g., Llama 3, Mistral) for command parsing, or train a custom small model from scratch?
-- What's the optimal model size for on-device command understanding (1B vs 3B vs 7B parameters)?
+**Status: DECIDED**
+Using 1-2B parameter model (Mistral-7B or Llama-3-8B) with 4-bit quantization. Provides language understanding without vision encoder overhead.
 
 ## 2. Initial App Prioritization
-- Which Android apps should be included in the initial curated self-play set?
-- Should we focus on system apps, popular consumer apps, or specific categories (messaging, productivity, utilities)?
+**Status: PLANNED**
+Start with: WhatsApp, Gmail, Settings, Phone/Dialer - covers 80% of daily navigation tasks.
 
 ## 3. β-Decay Schedule
-- What concrete schedule should we implement for the KL penalty decay?
-- Should it be time-based (weeks), iteration-based, or event-based (e.g., after N successful sessions)?
+**Status: TODO**
+Implement cosine decay from β=1.0 to β=0.1 over 4 weeks:
+```python
+beta = 0.1 + 0.9 * 0.5 * (1 + cos(pi * week / 4))
+```
 
 ## 4. On-Device LoRA Training Triggers
-- Should we trigger LoRA fine-tuning only on charging + idle, or also on specific usage patterns (e.g., after N unique commands)?
-- What minimum number of training examples should be buffered before triggering a fine-tune pass?
+**Status: PLANNED**
+- Trigger: device plugged in + screen off for 30+ min
+- Minimum buffer: 50 unique command-state-action triples
+- Use `WorkManager` for Android background scheduling
 
 ## 5. Safety Guardrail Implementation
-- How should we detect payment confirmation dialogs in the accessibility tree?
-- Should we maintain a denylist of action class patterns or use semantic understanding of dialog contexts?
+**Status: IMPLEMENTED**
+Hard-stop denylist in `safety.py`:
+- Delete/factory reset dialogs
+- Payment confirmations
+- Permission grants
+- Account deletion
+
+Pattern-matched via accessibility-tree text/content-desc.
 
 ## 6. Alias Resolution Strategy
-- Should aliases be user-defined only, or should we include system aliases (e.g., "ammi" for Ammi Patel)?
-- How should we handle alias conflicts across different apps?
+**Status: IMPLEMENTED**
+SQLite-backed with wildcard `*` support. Users seed during onboarding or via settings.
 
 ## 7. Goal Verification Specificity
-- Should we allow partial matches (e.g., "open chat" matching any chat screen) or require exact node signatures?
-- How do we handle cases where the target node changes between app updates?
+**Status: IMPLEMENTED**
+Exact node matching via `target_node_json` - node_id, text, resource_id, clickable, bounds hash.
 
 ## 8. State Encoding Design
-- Should we include bounding box coordinates or just sector tags for spatial reasoning?
-- How do we handle dynamic UI elements (e.g., floating action buttons that appear conditionally)?
+**Status: IMPLEMENTED**
+Text-based with sector tags (top/mid/bot x left/center/right) for spatial generalization.
 
 ## 9. Reward Function Design
-- Should we normalize step counts by estimated task difficulty?
-- How do we prevent reward hacking when the verifier becomes too lenient?
+**Status: TODO**
+```python
+reward = -steps + goal_bonus - beta * kl_div
+```
+- Steps: -1 per action
+- Goal bonus: +10 on verification
+- KL penalty: weighted divergence from IL policy
 
 ## 10. Infrastructure Scaling
-- What's the optimal number of Redroid instances for M1 MacBook Pro?
-- Should we implement automatic load balancing for cloud training?
-- How do we handle Android OS version fragmentation in testing?
+**Status: PARTIAL**
+- M1 Mac: 2-3 concurrent Redroid instances
+- Cloud: GCE n1-standard-8 for self-play scaling
 
 ## 11. Security Model
-- Should we encrypt the alias database at rest?
-- How do we handle credential rotation for OAuth2 tokens on-device?
+**Status: PLANNED**
+- Encrypt alias DB with Android Keystore
+- Never log raw PII
+- Opt-in telemetry only
 
 ## 12. Testing Strategy
-- Should we implement fuzz testing for command parsing?
-- How do we test the goal verifier against OOD (out-of-distribution) scenarios?
+**Status: IN PROGRESS**
+- Unit tests for all components
+- Property-based tests for verifier
+- Integration tests with mock simulators
 
 ## 13. Documentation Requirements
-- What level of detail is needed for the command → goal compiler documentation?
-- What error messages should we surface to users when goals cannot be verified?
+**Status: TODO**
+- API docs for each module
+- Architecture decision records (ADRs)
+- User guide for alias setup
 
 ## 14. Performance Constraints
-- What's the maximum allowable inference latency for command → action sequence on device?
-- How do we balance model size vs. accuracy for command understanding?
+**Status: TODO**
+- Target: <500ms inference on Pixel 8
+- Model size: <1.5GB (1-2B params, 4-bit)
 
 ## 15. User Experience
-- Should we provide visual feedback during action sequences?
-- How should we handle user interruption of in-progress action chains?
+**Status: PLANNED**
+- Visual feedback: overlay showing action highlights
+- Interruption: volume-down or back button stops chain
