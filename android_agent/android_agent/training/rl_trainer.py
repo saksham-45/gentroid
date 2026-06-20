@@ -7,7 +7,6 @@ self-play for training the base policy.
 from __future__ import annotations
 
 import json
-import random
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -56,7 +55,7 @@ class HindsightRelabeler:
         final_state = trajectory.states[-1]
         final_node = final_state.root_node
 
-        for i, (state, action) in enumerate(zip(trajectory.states[:-1], trajectory.actions)):
+        for i, (state, action) in enumerate(zip(trajectory.states[:-1], trajectory.actions, strict=True)):
             desired_goal = self._extract_goal(state, final_node)
             relabeled.states.append(state)
             relabeled.actions.append(action)
