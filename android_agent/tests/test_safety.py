@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from android_agent.models import NodeType, UITreeNode
+from android_agent.models import Action, ActionType, NodeType, UITreeNode
 from android_agent.safety import SafetyGuard, SafetyGuardrailError, create_safety_guard
 
 
@@ -71,3 +71,30 @@ class TestSafetyGuard:
         guard = SafetyGuard()
         node = make_node("btn", text="Confirm payment")
         assert guard.is_safe_to_execute(node) is False
+
+    def test_word_boundary_no_false_positive(self) -> None:
+        # "undeletable" must not trip the bare-word "delete" pattern
+        guard = SafetyGuard()
+        node = make_node("btn", text="undeletable settings")
+        assert guard.is_safe_to_execute(node) is True
+
+
+class TestCheckAction:
+    def test_tap_on_dangerous_node_raises(self) -> None:
+        guard = SafetyGuard()
+        node = make_node("btn", text="Erase all data")
+        action = Action(type=ActionType.TAP, node_id="btn")
+        with pytest.raises(SafetyGuardrailError):
+            guard.check_action(action, node)
+
+    def test_typing_dangerous_words_is_allowed(self) -> None:
+        # message BODIES are user speech, not UI intent
+        guard = SafetyGuard()
+        action = Action(type=ActionType.TYPE, text="please delete my old number")
+        guard.check_action(action, None)  # must not raise
+
+    def test_navigation_past_dangerous_node_is_allowed(self) -> None:
+        # scrolling on a screen that merely SHOWS a delete button is fine
+        guard = SafetyGuard()
+        action = Action(type=ActionType.SCROLL, swipe_direction="down")
+        guard.check_action(action, make_node("btn", text="Delete"))

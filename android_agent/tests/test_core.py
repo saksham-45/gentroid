@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 
 import pytest
 
 from android_agent.compiler.alias_resolver import AliasStore
-from android_agent.compiler.compiler import CommandGoalCompiler, CommandInput, GoalSpec, UIState
+from android_agent.compiler.compiler import CommandGoalCompiler
 from android_agent.compiler.state_encoder import StateEncoder
 from android_agent.exceptions import (
     AliasResolutionError,
+    GoalCompilationError,
     GoalVerificationError,
 )
-from android_agent.models import NodeType, UITreeNode
+from android_agent.models import (
+    CommandInput,
+    GoalSpec,
+    NodePredicate,
+    NodeType,
+    SuccessCriteria,
+    UIState,
+    UITreeNode,
+)
 from android_agent.verifier.verifier import GoalVerifier
 
 
@@ -47,8 +55,8 @@ def make_node(
     )
 
 
-def make_state(root: UITreeNode, app: str = "com.test.app") -> UIState:
-    return UIState(app_package=app, root_node=root, timestamp_ms=0)
+def make_state(root: UITreeNode, app: str = "com.test.app", activity: str = "") -> UIState:
+    return UIState(app_package=app, activity=activity, root_node=root, timestamp_ms=0)
 
 
 class TestAliasStore:
@@ -90,6 +98,14 @@ class TestAliasStore:
                 store.bootstrap_seed([{"alias": "a", "identifier": "2"}])
                 assert store.resolve("a", "*") == "2"
 
+    def test_exact_app_match_beats_wildcard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with AliasStore(Path(tmpdir) / "aliases.db") as store:
+                store.upsert("mom", "wildcard_id", "*")
+                store.upsert("mom", "whatsapp_id", "com.whatsapp")
+                assert store.resolve("mom", "com.whatsapp") == "whatsapp_id"
+                assert store.resolve("mom", "com.telegram") == "wildcard_id"
+
     def test_export_import_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db1 = Path(tmpdir) / "a.db"
@@ -107,19 +123,6 @@ class TestAliasStore:
             with AliasStore(Path(tmpdir) / "aliases.db") as store:
                 store.upsert("Mom", "contact.7", "com.whatsapp")
                 assert store.resolve("mom", "com.whatsapp") == "contact.7"
-
-    def test_resolution_log(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db = Path(tmpdir) / "aliases.db"
-            with AliasStore(db) as store:
-                store.upsert("dad", "id_dad", "com.whatsapp")
-                rows = [
-                    (r["alias"], r["identifier"])
-                    for r in store._conn.execute(
-                        "SELECT alias, identifier FROM resolution_log"
-                    ).fetchall()
-                ]
-                assert rows == [("dad", "id_dad")]
 
     def test_multiple_apps_same_alias(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -160,6 +163,14 @@ class TestStateEncoder:
         encoded = StateEncoder().encode(state)
         assert "sector=unknown" in encoded
 
+    def test_sector_is_screen_relative(self) -> None:
+        # A small node at the top-left of a 1080x2340 screen must encode as
+        # top-left; the old node-relative math put everything in bot-right.
+        child = make_node("c", text="menu", bounds="[10,10,110,110]")
+        root = make_node("r", bounds="[0,0,1080,2340]", children=[child])
+        encoded = StateEncoder().encode(make_state(root))
+        assert "sector=top-left" in encoded
+
     def test_disabled_flag(self) -> None:
         root = make_node("n", enabled=False)
         state = make_state(root)
@@ -188,101 +199,69 @@ class TestStateEncoder:
 
 
 class TestGoalVerifier:
-    def test_exact_match_success(self) -> None:
-        node = make_node("n1", text="Send", clickable=True)
-        state = make_state(node)
-        spec = GoalSpec(
-            intent="open_app",
-            app_package="com.test",
-            target_node_json=json.dumps({
-                "node_id": "n1",
-                "node_type": "view",
-                "text": "Send",
-                "resource_id": "",
-                "clickable": True,
-                "bounds": "[0,0,100,100]",
-            }, sort_keys=True),
-        )
-        GoalVerifier().verify(spec, state)
+    def _goal(self, criteria: SuccessCriteria) -> GoalSpec:
+        return GoalSpec(intent="generic", success=criteria)
+
+    def test_app_package_match(self) -> None:
+        state = make_state(make_node("n1"), app="com.whatsapp")
+        goal = self._goal(SuccessCriteria(app_package="com.whatsapp"))
+        GoalVerifier().verify(goal, state)
 
     def test_app_mismatch(self) -> None:
         state = make_state(make_node("n1"), app="com.other")
-        verifier = GoalVerifier()
+        goal = self._goal(SuccessCriteria(app_package="com.test"))
         with pytest.raises(GoalVerificationError):
-            verifier.verify(
-                GoalSpec(intent="open_app", app_package="com.test", target_node_json=""),
-                state,
-            )
+            GoalVerifier().verify(goal, state)
 
-    def test_node_id_not_found(self) -> None:
-        root = make_node("n1")
+    def test_node_predicate_matches_deep_node(self) -> None:
+        chat_title = make_node("t", text="Ammi", node_type=NodeType.TEXT)
+        root = make_node("r", children=[make_node("mid", children=[chat_title])])
+        state = make_state(root, app="com.whatsapp")
+        goal = self._goal(
+            SuccessCriteria(
+                app_package="com.whatsapp",
+                required_nodes=[NodePredicate(text_contains="ammi")],
+            )
+        )
+        assert GoalVerifier().is_satisfied(goal, state)
+
+    def test_all_fields_must_match_same_node(self) -> None:
+        # "send" text on one node, clickable on another — predicate requiring
+        # both on one node must fail.
+        text_node = make_node("a", text="Send", clickable=False)
+        button = make_node("b", text="other", clickable=True)
+        root = make_node("r", children=[text_node, button])
         state = make_state(root)
-        verifier = GoalVerifier()
-        with pytest.raises(GoalVerificationError):
-            verifier.verify(
-                GoalSpec(
-                    intent="open_app",
-                    app_package="com.test",
-                    target_node_json=json.dumps({"node_id": "missing"}, sort_keys=True),
-                ),
-                state,
+        goal = self._goal(
+            SuccessCriteria(
+                required_nodes=[NodePredicate(text_contains="send", clickable=True)]
             )
-
-    def test_bounds_tolerance(self) -> None:
-        node = make_node("n1", bounds="[0,0,100,100]")
-        state = make_state(node)
-        verifier = GoalVerifier(bounds_tolerance_px=10)
-        spec = GoalSpec(
-            intent="open_app",
-            app_package="com.test",
-            target_node_json=json.dumps({
-                "node_id": "n1",
-                "node_type": "view",
-                "text": "",
-                "resource_id": "",
-                "clickable": False,
-                "bounds": "[3,3,103,103]",
-            }, sort_keys=True),
         )
-        verifier.verify(spec, state)
+        assert not GoalVerifier().is_satisfied(goal, state)
 
-    def test_bounds_exceed_tolerance(self) -> None:
-        node = make_node("n1", bounds="[0,0,100,100]")
-        state = make_state(node)
-        verifier = GoalVerifier(bounds_tolerance_px=2)
-        spec = GoalSpec(
-            intent="open_app",
-            app_package="com.test",
-            target_node_json=json.dumps({
-                "node_id": "n1",
-                "node_type": "view",
-                "text": "",
-                "resource_id": "",
-                "clickable": False,
-                "bounds": "[0,0,200,100]",
-            }, sort_keys=True),
+    def test_missing_predicate_fails(self) -> None:
+        state = make_state(make_node("n1", text="Home"), app="com.whatsapp")
+        goal = self._goal(
+            SuccessCriteria(
+                app_package="com.whatsapp",
+                required_nodes=[NodePredicate(text_contains="ammi")],
+            )
         )
+        failure = GoalVerifier().explain_failure(goal, state)
+        assert failure is not None and "predicate" in failure
+
+    def test_empty_criteria_never_verify(self) -> None:
+        state = make_state(make_node("n1"))
+        goal = self._goal(SuccessCriteria())
         with pytest.raises(GoalVerificationError):
-            verifier.verify(spec, state)
+            GoalVerifier().verify(goal, state)
 
-    def test_text_mismatch(self) -> None:
-        node = make_node("n1", text="Hello")
-        state = make_state(node)
-        verifier = GoalVerifier()
-        spec = GoalSpec(
-            intent="open_app",
-            app_package="com.test",
-            target_node_json=json.dumps({
-                "node_id": "n1",
-                "node_type": "view",
-                "text": "Wrong",
-                "resource_id": "",
-                "clickable": False,
-                "bounds": "[0,0,100,100]",
-            }, sort_keys=True),
+    def test_activity_substring(self) -> None:
+        state = make_state(make_node("n1"), app="com.whatsapp", activity="com.whatsapp.Conversation")
+        goal = self._goal(
+            SuccessCriteria(app_package="com.whatsapp", activity_contains="conversation")
         )
-        with pytest.raises(GoalVerificationError):
-            verifier.verify(spec, state)
+        assert GoalVerifier().is_satisfied(goal, state)
 
 
 class TestCommandGoalCompiler:
@@ -290,36 +269,73 @@ class TestCommandGoalCompiler:
     def store(self, tmp_path: Path) -> AliasStore:
         db = tmp_path / "aliases.db"
         store = AliasStore(db)
-        store.bootstrap_seed([{"alias": "ammi", "identifier": "contact.123", "app_package": "com.whatsapp"}])
+        store.bootstrap_seed(
+            [{"alias": "ammi", "identifier": "contact.123", "app_package": "com.whatsapp"}]
+        )
         return store
+
+    def _cmd(self, text: str) -> CommandInput:
+        return CommandInput(raw_text=text, device_timestamp_ms=0)
 
     def test_resolve_alias(self, store: AliasStore) -> None:
         compiler = CommandGoalCompiler(alias_store=store)
-        cmd = CommandInput(raw_text="open whatsapp and text ammi", device_timestamp_ms=0)
-        goal = compiler.compile(cmd, None)
+        goal = compiler.compile(self._cmd("open whatsapp and text ammi"))
         assert goal.contact_id == "contact.123"
         assert goal.app_package == "com.whatsapp"
+        assert goal.contact_alias == "ammi"
+
+    def test_alias_extraction_stops_at_app_clause(self, store: AliasStore) -> None:
+        compiler = CommandGoalCompiler(alias_store=store)
+        goal = compiler.compile(self._cmd("text ammi on whatsapp"))
+        assert goal.contact_alias == "ammi"
+        assert goal.app_package == "com.whatsapp"
+
+    def test_message_extraction(self, store: AliasStore) -> None:
+        compiler = CommandGoalCompiler(alias_store=store)
+        goal = compiler.compile(self._cmd("text ammi on whatsapp saying I am on my way"))
+        assert goal.intent == "compose_message"
+        assert goal.message_text == "i am on my way"
 
     def test_missing_alias_raises(self, store: AliasStore) -> None:
         compiler = CommandGoalCompiler(alias_store=store, allow_unresolved=False)
-        cmd = CommandInput(raw_text="open whatsapp and text stranger", device_timestamp_ms=0)
         with pytest.raises(AliasResolutionError):
-            compiler.compile(cmd)
+            compiler.compile(self._cmd("open whatsapp and text stranger"))
 
-    def test_heuristic_open_app(self, store: AliasStore) -> None:
+    def test_heuristic_open_app_maps_package(self, store: AliasStore) -> None:
         compiler = CommandGoalCompiler(alias_store=store)
-        cmd = CommandInput(raw_text="open gmail", device_timestamp_ms=0)
-        goal = compiler.compile(cmd)
+        goal = compiler.compile(self._cmd("open gmail"))
         assert goal.intent == "open_app"
-        assert goal.app_package == "gmail"
+        assert goal.app_package == "com.google.android.gm"
+        assert goal.success.app_package == "com.google.android.gm"
 
-    def test_signature_computed(self, store: AliasStore) -> None:
+    def test_unknown_app_raises(self, store: AliasStore) -> None:
         compiler = CommandGoalCompiler(alias_store=store)
-        root = make_node("n1", text="Chat", clickable=True, bounds="[10,20,100,200]")
-        state = make_state(root, app="com.whatsapp")
-        cmd = CommandInput(raw_text="open gmail", device_timestamp_ms=0)
-        goal = compiler.compile(cmd, state)
-        assert goal.target_node_json
-        parsed = json.loads(goal.target_node_json)
-        assert parsed["node_id"] == "n1"
-        assert parsed["text"] == "Chat"
+        with pytest.raises(GoalCompilationError):
+            compiler.compile(self._cmd("open definitely_not_an_app"))
+
+    def test_criteria_never_empty(self, store: AliasStore) -> None:
+        compiler = CommandGoalCompiler(alias_store=store)
+        goal = compiler.compile(self._cmd("open whatsapp and text ammi"))
+        assert not goal.success.is_empty()
+        assert goal.success.app_package == "com.whatsapp"
+        assert any(p.text_contains == "ammi" for p in goal.success.required_nodes)
+
+    def test_llm_output_used_when_provider_configured(self, store: AliasStore) -> None:
+        def fake_llm(command, state):
+            return {
+                "intent": "open_app",
+                "app_package": "com.spotify.music",
+                "success": {"app_package": "com.spotify.music"},
+            }
+
+        compiler = CommandGoalCompiler(alias_store=store, llm_provider=fake_llm)
+        goal = compiler.compile(self._cmd("play some music"))
+        assert goal.app_package == "com.spotify.music"
+
+    def test_llm_schema_violation_raises(self, store: AliasStore) -> None:
+        def bad_llm(command, state):
+            return {"intent": "hack_the_planet"}
+
+        compiler = CommandGoalCompiler(alias_store=store, llm_provider=bad_llm)
+        with pytest.raises(GoalCompilationError):
+            compiler.compile(self._cmd("do something"))

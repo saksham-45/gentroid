@@ -55,7 +55,9 @@ class HindsightRelabeler:
         final_state = trajectory.states[-1]
         final_node = final_state.root_node
 
-        for i, (state, action) in enumerate(zip(trajectory.states[:-1], trajectory.actions, strict=True)):
+        # states and actions are appended pairwise in generate_trajectory, so
+        # they have equal length; states[:-1] would be one short and crash.
+        for i, (state, action) in enumerate(zip(trajectory.states, trajectory.actions, strict=True)):
             desired_goal = self._extract_goal(state, final_node)
             relabeled.states.append(state)
             relabeled.actions.append(action)

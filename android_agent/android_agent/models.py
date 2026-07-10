@@ -17,6 +17,7 @@ class ActionType(StrEnum):
     HOME = "home"
     SCROLL = "scroll"
     WAIT = "wait"
+    LAUNCH_APP = "launch_app"
 
 
 class NodeType(StrEnum):
@@ -58,12 +59,47 @@ class UIState(BaseModel):
 
 class Action(BaseModel):
     type: ActionType
-    node_id: str = Field(description="Target node for node-dependent actions")
-    text: str = Field(default="", description="Text payload for TYPE actions")
+    node_id: str = Field(default="", description="Target node for node-dependent actions")
+    text: str = Field(default="", description="Text payload for TYPE, package name for LAUNCH_APP")
     swipe_direction: str = Field(default="", description="up/down/left/right")
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
     model_config = {"use_enum_values": True}
+
+
+class NodePredicate(BaseModel):
+    """Exact-match condition that some node in the post-action tree must satisfy.
+
+    All set fields must match the SAME node. Matching is exact
+    case-insensitive substring on the text fields and exact equality on the
+    rest — deliberately no fuzzy/embedding matching (reward-hacking vector).
+    """
+
+    text_contains: str | None = None
+    content_desc_contains: str | None = None
+    resource_id_contains: str | None = None
+    node_type: NodeType | None = None
+    clickable: bool | None = None
+
+
+class SuccessCriteria(BaseModel):
+    """Declarative post-conditions a state must satisfy for the goal to count.
+
+    Unlike a pre-action node snapshot, predicates are computable before the
+    target screen has ever been seen — they describe what must become true,
+    not what currently is.
+    """
+
+    app_package: str | None = Field(default=None, description="Required foreground package")
+    activity_contains: str | None = None
+    required_nodes: list[NodePredicate] = Field(default_factory=list)
+
+    def is_empty(self) -> bool:
+        return (
+            self.app_package is None
+            and self.activity_contains is None
+            and not self.required_nodes
+        )
 
 
 class GoalSpec(BaseModel):
@@ -73,8 +109,7 @@ class GoalSpec(BaseModel):
     contact_id: str | None = None
     message_text: str | None = None
     target_screen: str | None = None
-    target_selector: str | None = None
-    target_node_json: str = Field(default="", description="Exact accessibility-tree signature for verifier")
+    success: SuccessCriteria = Field(default_factory=SuccessCriteria)
 
 
 class CommandInput(BaseModel):
@@ -83,13 +118,19 @@ class CommandInput(BaseModel):
     device_timestamp_ms: int
 
 
+class StepRecord(BaseModel):
+    """One observe→act step, kept for the policy prompt and trace logging."""
+
+    action: Action
+    reasoning: str = ""
+    app_package: str = ""
+
+
 class ActionTrace(BaseModel):
     trace_id: str = Field(description="UUID for this execution attempt")
     command: CommandInput
     goal: GoalSpec
-    initial_state: UIState | None = None
-    steps: list[tuple[UIState | None, Action]] = Field(default_factory=list)
-    terminal_state: UIState | None = None
+    steps: list[StepRecord] = Field(default_factory=list)
     goal_verified: bool = False
     verification_error: str | None = None
     num_steps: int = 0

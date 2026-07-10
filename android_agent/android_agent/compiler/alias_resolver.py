@@ -84,19 +84,15 @@ class AliasStore:
         rows = self._conn.execute(
             """
             SELECT identifier FROM aliases
-            WHERE alias = ? AND app_package = ? AND user_id = ?
-               OR alias = ? AND app_package = '*' AND user_id = ?
-               OR alias = ? AND app_package IS NULL AND user_id = ?
+            WHERE alias = ? AND user_id = ?
+              AND (app_package = ? OR app_package = '*' OR app_package IS NULL)
+            ORDER BY CASE
+                WHEN app_package = ? THEN 0  -- exact app match beats wildcard
+                WHEN app_package = '*' THEN 1
+                ELSE 2
+            END
             """,
-            (
-                alias.lower().strip(),
-                app_package,
-                user_id,
-                alias.lower().strip(),
-                user_id,
-                alias.lower().strip(),
-                user_id,
-            ),
+            (alias.lower().strip(), user_id, app_package, app_package),
         ).fetchall()
 
         if not rows:
